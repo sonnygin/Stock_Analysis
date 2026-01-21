@@ -21,34 +21,28 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # 复制依赖文件
 COPY requirements.txt .
 
-# 安装 Python 依赖
-RUN pip install --no-cache-dir -r requirements.txt -i https://mirrors.aliyun.com/pypi/simple/
+# 安装 Python 依赖 (保留 schedule)
+RUN pip install --no-cache-dir -r requirements.txt schedule -i https://mirrors.aliyun.com/pypi/simple/
 
-# 复制应用代码
+# =================================================
+# [文件复制区域] 根据你的实际目录结构修改
+# =================================================
+
+# 1. 复制根目录下的所有 Python 脚本 (main.py, analyzer.py, config.py 等)
 COPY *.py ./
+
+# 2. [关键修复] 复制实际存在的 data_provider 数据文件夹
 COPY data_provider/ ./data_provider/
+
+# 3. [关键修复] 复制实际存在的 web 文件夹
 COPY web/ ./web/
 
-# 创建数据目录
-RUN mkdir -p /app/data /app/logs /app/reports
+# 注意：删除了 COPY app/ ./app/，因为你的项目里没有这个文件夹
 
-# 设置环境变量默认值
-ENV PYTHONUNBUFFERED=1
-ENV LOG_DIR=/app/logs
-ENV DATABASE_PATH=/app/data/stock_analysis.db
-# WebUI应用
-ENV WEBUI_HOST=0.0.0.0
-ENV WEBUI_PORT=8000
+# =================================================
 
-# 暴露 WebUI 端口
-EXPOSE 8000
+# 创建数据目录和日志目录
+RUN mkdir -p data logs
 
-# 数据卷（持久化数据）
-VOLUME ["/app/data", "/app/logs", "/app/reports"]
-
-# 健康检查（支持 WebUI 模式）
-HEALTHCHECK --interval=30s --timeout=10s --start-period=10s --retries=3 \
-    CMD curl -f http://localhost:8000/health || python -c "import sys; sys.exit(0)"
-
-# 默认命令（可被覆盖）
-CMD ["python", "main.py", "--schedule"]
+# 启动命令
+CMD ["python", "main.py"]

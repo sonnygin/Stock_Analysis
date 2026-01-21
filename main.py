@@ -22,6 +22,19 @@ A股自选股智能分析系统 - 主调度程序
 - 买点偏好：缩量回踩 MA5/MA10 支撑
 """
 import os
+import sys
+# [修改点] 引入 schedule 和 time 库，用于实现安静的定时任务
+import schedule
+import asyncio
+
+# ==========================================
+# 🚑 Docker 部署路径修复补丁
+# 确保在容器中能正确找到根目录下的模块 (config, analyzer 等)
+# ==========================================
+current_dir = os.path.dirname(os.path.abspath(__file__))
+if current_dir not in sys.path:
+    sys.path.insert(0, current_dir)
+# ==========================================
 
 # 代理配置 - 仅在本地环境使用，GitHub Actions 不需要
 if os.getenv("GITHUB_ACTIONS") != "true":
@@ -32,7 +45,6 @@ if os.getenv("GITHUB_ACTIONS") != "true":
 
 import argparse
 import logging
-import sys
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, date, timezone, timedelta
@@ -583,63 +595,62 @@ class StockAnalysisPipeline:
         
         return results
     
+    # [新增方法] 生成精简的、面向交易决策的推送消息
+    def _generate_concise_push_summary(self, results: List[AnalysisResult]) -> str:
+        """
+        生成精简版推送摘要，专为手机通知优化
+        只包含核心决策信息，避免过长导致推送失败
+        """
+        # 按分数排序
+        sorted_results = sorted(results, key=lambda x: x.sentiment_score, reverse=True)
+        
+        summary_lines = ["📈 **核心持仓监控**", ""]
+        
+        for r in sorted_results:
+            emoji = r.get_emoji()
+            # 截取建议的前两个字，如 "增持"
+            short_advice = r.operation_advice[:2] if r.operation_advice else "观望"
+            
+            # 组合成一行: 🔴 贵州茅台(600519): 85分 [增持] - 趋势: 多头排列，放量上涨
+            line = (
+                f"{emoji} {r.name}({r.code}): **{r.sentiment_score}分** [{short_advice}]"
+                f"\n   - 趋势: {r.trend_prediction}"
+            )
+            summary_lines.append(line)
+
+        summary_lines.append("\n----------------")
+        summary_lines.append("注: 详细报告已保存至本地")
+        
+        return "\n".join(summary_lines)
+    
     def _send_notifications(self, results: List[AnalysisResult], skip_push: bool = False) -> None:
         """
         发送分析结果通知
         
-        生成决策仪表盘格式的报告
-        
-        Args:
-            results: 分析结果列表
-            skip_push: 是否跳过推送（仅保存到本地，用于单股推送模式）
+        [修改点] 分离了“完整报告保存”和“精简消息推送”
         """
         try:
-            logger.info("生成决策仪表盘日报...")
+            # --- 步骤1: 生成并保存【完整版】报告 (逻辑保留) ---
+            logger.info("生成完整版决策仪表盘日报...")
+            full_report = self.notifier.generate_dashboard_report(results)
+            filepath = self.notifier.save_report_to_file(full_report)
+            logger.info(f"完整版日报已保存: {filepath}")
             
-            # 生成决策仪表盘格式的详细日报
-            report = self.notifier.generate_dashboard_report(results)
-            
-            # 保存到本地
-            filepath = self.notifier.save_report_to_file(report)
-            logger.info(f"决策仪表盘日报已保存: {filepath}")
-            
-            # 跳过推送（单股推送模式）
             if skip_push:
                 return
-            
-            # 推送通知
+                
+            # --- 步骤2: 生成并推送【精简版】消息 (逻辑修改) ---
             if self.notifier.is_available():
-                channels = self.notifier.get_available_channels()
-
-                # 企业微信：只发精简版（平台限制）
-                wechat_success = False
-                if NotificationChannel.WECHAT in channels:
-                    dashboard_content = self.notifier.generate_wechat_dashboard(results)
-                    logger.info(f"企业微信仪表盘长度: {len(dashboard_content)} 字符")
-                    logger.debug(f"企业微信推送内容:\n{dashboard_content}")
-                    wechat_success = self.notifier.send_to_wechat(dashboard_content)
-
-                # 其他渠道：发完整报告（避免自定义 Webhook 被 wechat 截断逻辑污染）
-                non_wechat_success = False
-                for channel in channels:
-                    if channel == NotificationChannel.WECHAT:
-                        continue
-                    if channel == NotificationChannel.FEISHU:
-                        non_wechat_success = self.notifier.send_to_feishu(report) or non_wechat_success
-                    elif channel == NotificationChannel.TELEGRAM:
-                        non_wechat_success = self.notifier.send_to_telegram(report) or non_wechat_success
-                    elif channel == NotificationChannel.EMAIL:
-                        non_wechat_success = self.notifier.send_to_email(report) or non_wechat_success
-                    elif channel == NotificationChannel.CUSTOM:
-                        non_wechat_success = self.notifier.send_to_custom(report) or non_wechat_success
-                    else:
-                        logger.warning(f"未知通知渠道: {channel}")
-
-                success = wechat_success or non_wechat_success
+                logger.info("生成精简版推送消息...")
+                concise_summary = self._generate_concise_push_summary(results)
+                
+                # 所有渠道统一发送精简版，避免超长
+                success = self.notifier.send(concise_summary)
+                
                 if success:
-                    logger.info("决策仪表盘推送成功")
+                    logger.info("精简版决策仪表盘推送成功")
                 else:
-                    logger.warning("决策仪表盘推送失败")
+                    logger.warning("精简版决策仪表盘推送失败")
             else:
                 logger.info("通知渠道未配置，跳过推送")
                 
@@ -956,22 +967,29 @@ def main() -> int:
             run_market_review(notifier, analyzer, search_service)
             return 0
         
-        # 模式2: 定时任务模式
+        # [修改点] 模式2: 定时任务模式 (使用安静的 schedule 循环)
         if args.schedule or config.schedule_enabled:
-            logger.info("模式: 定时任务")
-            logger.info(f"每日执行时间: {config.schedule_time}")
+            run_time = config.schedule_time
+            logger.info("模式: 定时任务 (安静模式)")
+            logger.info(f"每日执行时间: {run_time}")
+            logger.info("启动时将立即执行一次分析...")
             
-            from scheduler import run_with_schedule
-            
+            # 定义任务
             def scheduled_task():
                 run_full_analysis(config, args, stock_codes)
+
+            # 启动时立即执行一次
+            scheduled_task()
+
+            # 设置未来的定时任务
+            schedule.every().day.at(run_time).do(scheduled_task)
             
-            run_with_schedule(
-                task=scheduled_task,
-                schedule_time=config.schedule_time,
-                run_immediately=True  # 启动时先执行一次
-            )
-            return 0
+            # 进入安静的等待循环，不再依赖 scheduler.py 的进度条
+            while True:
+                schedule.run_pending()
+                time.sleep(60) # 每分钟检查一次
+            
+            return 0 # 理论上不会执行到这里
         
         # 模式3: 正常单次运行
         run_full_analysis(config, args, stock_codes)
