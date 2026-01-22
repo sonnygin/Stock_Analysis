@@ -595,37 +595,7 @@ class StockAnalysisPipeline:
         
         return results
     
-    # [新增方法] 生成精简的、面向交易决策的推送消息
-def _generate_concise_push_summary(self, results: List[AnalysisResult]) -> str:
-        """
-        生成精简版推送摘要，包含买卖点位
-        """
-        # 按分数排序
-        sorted_results = sorted(results, key=lambda x: x.sentiment_score, reverse=True)
-        
-        summary_lines = ["📈 **交易决策日报**", ""]
-        
-        for r in sorted_results:
-            emoji = r.get_emoji()
-            short_advice = r.operation_advice[:2] if r.operation_advice else "观望"
-            
-            # 安全获取价格字段，防止旧版 analyzer 没返回导致报错
-            buy_price = getattr(r, 'buy_price_range', 'N/A')
-            sell_price = getattr(r, 'sell_price_range', 'N/A')
-            
-            # 格式优化：加入买卖点位
-            line = (
-                f"{emoji} **{r.name}**: {r.sentiment_score}分 [{short_advice}]\n"
-                f"   趋势: {r.trend_prediction}\n"
-                f"   💰买: {buy_price}\n"
-                f"   🛑卖: {sell_price}"
-            )
-            summary_lines.append(line)
-
-        summary_lines.append("\n----------------")
-        summary_lines.append(f"生成时间: {datetime.now().strftime('%H:%M')}")
-        
-        return "\n".join(summary_lines)
+    def _generate_concise_push_summary(self, results: List[AnalysisResult]) -> str:
         """
         生成精简版推送摘要，专为手机通知优化
         包含核心决策信息 + 具体操作价格区间，让系统更具实操性
