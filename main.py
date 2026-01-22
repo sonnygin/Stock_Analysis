@@ -596,10 +596,39 @@ class StockAnalysisPipeline:
         return results
     
     # [新增方法] 生成精简的、面向交易决策的推送消息
-    def _generate_concise_push_summary(self, results: List[AnalysisResult]) -> str:
+def _generate_concise_push_summary(self, results: List[AnalysisResult]) -> str:
+        """
+        生成精简版推送摘要，包含买卖点位
+        """
+        # 按分数排序
+        sorted_results = sorted(results, key=lambda x: x.sentiment_score, reverse=True)
+        
+        summary_lines = ["📈 **交易决策日报**", ""]
+        
+        for r in sorted_results:
+            emoji = r.get_emoji()
+            short_advice = r.operation_advice[:2] if r.operation_advice else "观望"
+            
+            # 安全获取价格字段，防止旧版 analyzer 没返回导致报错
+            buy_price = getattr(r, 'buy_price_range', 'N/A')
+            sell_price = getattr(r, 'sell_price_range', 'N/A')
+            
+            # 格式优化：加入买卖点位
+            line = (
+                f"{emoji} **{r.name}**: {r.sentiment_score}分 [{short_advice}]\n"
+                f"   趋势: {r.trend_prediction}\n"
+                f"   💰买: {buy_price}\n"
+                f"   🛑卖: {sell_price}"
+            )
+            summary_lines.append(line)
+
+        summary_lines.append("\n----------------")
+        summary_lines.append(f"生成时间: {datetime.now().strftime('%H:%M')}")
+        
+        return "\n".join(summary_lines)
         """
         生成精简版推送摘要，专为手机通知优化
-        只包含核心决策信息，避免过长导致推送失败
+        包含核心决策信息 + 具体操作价格区间，让系统更具实操性
         """
         # 按分数排序
         sorted_results = sorted(results, key=lambda x: x.sentiment_score, reverse=True)
@@ -611,17 +640,206 @@ class StockAnalysisPipeline:
             # 截取建议的前两个字，如 "增持"
             short_advice = r.operation_advice[:2] if r.operation_advice else "观望"
             
-            # 组合成一行: 🔴 贵州茅台(600519): 85分 [增持] - 趋势: 多头排列，放量上涨
+            # 基础信息行
             line = (
-                f"{emoji} {r.name}({r.code}): **{r.sentiment_score}分** [{short_advice}]"
-                f"\n   - 趋势: {r.trend_prediction}"
+                f"{emoji} **{r.name}({r.code})**: {r.sentiment_score}分 [{short_advice}]"
             )
             summary_lines.append(line)
+            
+            # 提取价格区间信息（从 dashboard 的 sniper_points）
+            price_info = self._extract_price_range(r)
+            if price_info:
+                summary_lines.append(f"   💰 {price_info}")
+            
+            # 简短趋势说明
+            summary_lines.append(f"   📊 {r.trend_prediction}")
+            summary_lines.append("")  # 空行分隔
 
-        summary_lines.append("\n----------------")
-        summary_lines.append("注: 详细报告已保存至本地")
+        summary_lines.append("----------------")
+        summary_lines.append("💡 详细报告已保存至本地")
         
         return "\n".join(summary_lines)
+    
+    def _extract_price_range(self, result: AnalysisResult) -> str:
+        """
+        根据操作建议提取关键价格区间
+        
+        策略：
+        - 优先从 dashboard.battle_plan.sniper_points 提取
+        - 如果没有 dashboard，则根据技术面数据计算价格建议
+        - 买入/加仓：显示买入点 + 止损位
+        - 持有/观望：显示理想买入点（等待回调）+ 止损位
+        - 减仓/卖出：显示目标位 + 止损位
+        
+        Args:
+            result: 分析结果对象
+            
+        Returns:
+            格式化的价格区间字符串
+        """
+        try:
+            # 方案1: 尝试从 dashboard 中提取（AI 生成的精确价格）
+            if hasattr(result, 'dashboard') and result.dashboard:
+                battle_plan = result.dashboard.get('battle_plan', {})
+                if battle_plan:
+                    sniper = battle_plan.get('sniper_points', {})
+                    if sniper:
+                        price_info = self._format_sniper_points(sniper, result.operation_advice)
+                        if price_info:
+                            return price_info
+            
+            # 方案2: 从 AI 返回的文本中提取价格（正则匹配）
+            price_info = self._extract_price_from_text(result)
+            if price_info:
+                return price_info
+            
+            # 方案3: 根据技术面数据计算建议价格（降级方案）
+            return self._calculate_price_from_technical(result)
+            
+        except Exception as e:
+            logger.warning(f"[{result.code}] 提取价格区间失败: {e}")
+            return ""
+    
+    def _format_sniper_points(self, sniper: dict, advice: str) -> str:
+        """格式化 dashboard 中的狙击点位"""
+        ideal_buy = sniper.get('ideal_buy', '')
+        secondary_buy = sniper.get('secondary_buy', '')
+        stop_loss = sniper.get('stop_loss', '')
+        take_profit = sniper.get('take_profit', '')
+        
+        if advice in ['买入', '加仓', '强烈买入']:
+            parts = []
+            if ideal_buy:
+                parts.append(f"买入:{ideal_buy}")
+            if stop_loss:
+                parts.append(f"止损:{stop_loss}")
+            if take_profit:
+                parts.append(f"目标:{take_profit}")
+            return " | ".join(parts) if parts else ""
+            
+        elif advice in ['持有', '观望']:
+            parts = []
+            if ideal_buy:
+                parts.append(f"回调买入:{ideal_buy}")
+            elif secondary_buy:
+                parts.append(f"回调买入:{secondary_buy}")
+            if stop_loss:
+                parts.append(f"破位止损:{stop_loss}")
+            return " | ".join(parts) if parts else ""
+            
+        elif advice in ['减仓', '卖出', '强烈卖出']:
+            parts = []
+            if stop_loss:
+                parts.append(f"止损价:{stop_loss}")
+            if take_profit:
+                parts.append(f"反弹目标:{take_profit}")
+            return " | ".join(parts) if parts else ""
+        
+        # 默认显示
+        parts = []
+        if ideal_buy:
+            parts.append(f"买:{ideal_buy}")
+        if stop_loss:
+            parts.append(f"损:{stop_loss}")
+        if take_profit:
+            parts.append(f"盈:{take_profit}")
+        return " | ".join(parts) if parts else ""
+    
+    def _extract_price_from_text(self, result: AnalysisResult) -> str:
+        """从 AI 分析文本中提取价格信息（正则匹配）"""
+        import re
+        
+        # 合并所有可能包含价格的文本
+        text_sources = [
+            result.buy_reason or '',
+            result.trend_analysis or '',
+            result.ma_analysis or '',
+            result.analysis_summary or '',
+        ]
+        full_text = ' '.join(text_sources)
+        
+        if not full_text:
+            return ""
+        
+        advice = result.operation_advice
+        parts = []
+        
+        # 正则模式：匹配价格（支持：1850元、1850.5、1850.00元）
+        price_pattern = r'(\d+\.?\d*)\s*元?'
+        
+        if advice in ['买入', '加仓', '强烈买入']:
+            # 查找买入点
+            buy_match = re.search(r'(?:买入点?|建仓|介入)[:：]\s*' + price_pattern, full_text)
+            if buy_match:
+                parts.append(f"买入:{buy_match.group(1)}元")
+            
+            # 查找止损
+            stop_match = re.search(r'(?:止损|跌破)[:：]\s*' + price_pattern, full_text)
+            if stop_match:
+                parts.append(f"止损:{stop_match.group(1)}元")
+                
+        elif advice in ['持有', '观望']:
+            # 查找回调买入点
+            buy_match = re.search(r'(?:回调|回踩|支撑)[:：]?\s*' + price_pattern, full_text)
+            if buy_match:
+                parts.append(f"回调买入:{buy_match.group(1)}元")
+            
+            # 查找止损
+            stop_match = re.search(r'(?:止损|跌破)[:：]\s*' + price_pattern, full_text)
+            if stop_match:
+                parts.append(f"破位止损:{stop_match.group(1)}元")
+                
+        elif advice in ['减仓', '卖出', '强烈卖出']:
+            # 查找止损价
+            stop_match = re.search(r'(?:止损|卖出)[:：]?\s*' + price_pattern, full_text)
+            if stop_match:
+                parts.append(f"止损价:{stop_match.group(1)}元")
+        
+        return " | ".join(parts) if parts else ""
+    
+    def _calculate_price_from_technical(self, result: AnalysisResult) -> str:
+        """根据技术面数据计算建议价格（降级方案）"""
+        try:
+            # 从 trend_analysis 或 ma_analysis 中提取 MA 价格
+            import re
+            
+            text = f"{result.ma_analysis or ''} {result.trend_analysis or ''}"
+            advice = result.operation_advice
+            
+            # 提取 MA5, MA10, MA20
+            ma5_match = re.search(r'MA5[：:]\s*(\d+\.?\d*)', text)
+            ma10_match = re.search(r'MA10[：:]\s*(\d+\.?\d*)', text)
+            ma20_match = re.search(r'MA20[：:]\s*(\d+\.?\d*)', text)
+            
+            ma5 = float(ma5_match.group(1)) if ma5_match else None
+            ma10 = float(ma10_match.group(1)) if ma10_match else None
+            ma20 = float(ma20_match.group(1)) if ma20_match else None
+            
+            parts = []
+            
+            if advice in ['买入', '加仓', '强烈买入']:
+                if ma5:
+                    parts.append(f"买入:{ma5:.2f}元(MA5)")
+                if ma20:
+                    parts.append(f"止损:{ma20:.2f}元(MA20)")
+                    
+            elif advice in ['持有', '观望']:
+                if ma10:
+                    parts.append(f"回调买入:{ma10:.2f}元(MA10)")
+                elif ma5:
+                    parts.append(f"回调买入:{ma5:.2f}元(MA5)")
+                if ma20:
+                    parts.append(f"破位止损:{ma20:.2f}元(MA20)")
+                    
+            elif advice in ['减仓', '卖出', '强烈卖出']:
+                if ma20:
+                    parts.append(f"止损价:{ma20:.2f}元(MA20)")
+            
+            return " | ".join(parts) if parts else ""
+            
+        except Exception as e:
+            logger.debug(f"[{result.code}] 从技术面计算价格失败: {e}")
+            return ""
     
     def _send_notifications(self, results: List[AnalysisResult], skip_push: bool = False) -> None:
         """

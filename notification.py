@@ -906,6 +906,7 @@ class NotificationService:
         生成单只股票的分析报告（用于单股推送模式 #55）
         
         格式精简但信息完整，适合每分析完一只股票立即推送
+        包含具体操作价格区间，更具实操性
         
         Args:
             result: 单只股票的分析结果
@@ -930,13 +931,64 @@ class NotificationService:
             "",
         ]
         
-        # 核心决策（一句话）
+        # 核心决策（一句话）+ 操作价格区间
         one_sentence = core.get('one_sentence', result.analysis_summary) if core else result.analysis_summary
         if one_sentence:
             lines.extend([
                 "### 📌 核心结论",
                 "",
                 f"**{signal_text}**: {one_sentence}",
+                "",
+            ])
+        
+        # 狙击点位（放在前面，方便快速查看）
+        sniper = battle.get('sniper_points', {}) if battle else {}
+        if sniper:
+            ideal_buy = sniper.get('ideal_buy', '')
+            secondary_buy = sniper.get('secondary_buy', '')
+            stop_loss = sniper.get('stop_loss', '')
+            take_profit = sniper.get('take_profit', '')
+            
+            # 根据操作建议显示不同的关键价格
+            advice = result.operation_advice
+            price_parts = []
+            
+            if advice in ['买入', '加仓', '强烈买入']:
+                if ideal_buy:
+                    price_parts.append(f"🎯 **买入点**: {ideal_buy}")
+                if secondary_buy:
+                    price_parts.append(f"🔵 **次优买入**: {secondary_buy}")
+                if stop_loss:
+                    price_parts.append(f"🛑 **止损**: {stop_loss}")
+                if take_profit:
+                    price_parts.append(f"🎊 **目标**: {take_profit}")
+            elif advice in ['持有', '观望']:
+                if ideal_buy:
+                    price_parts.append(f"🎯 **回调买入点**: {ideal_buy}")
+                elif secondary_buy:
+                    price_parts.append(f"🔵 **回调买入点**: {secondary_buy}")
+                if stop_loss:
+                    price_parts.append(f"🛑 **破位止损**: {stop_loss}")
+            elif advice in ['减仓', '卖出', '强烈卖出']:
+                if stop_loss:
+                    price_parts.append(f"🛑 **止损价**: {stop_loss}")
+                if take_profit:
+                    price_parts.append(f"🔄 **反弹目标**: {take_profit}")
+            
+            if price_parts:
+                lines.append("### 💰 关键价格")
+                lines.append("")
+                lines.extend(price_parts)
+                lines.append("")
+        
+        # 持仓建议
+        pos_advice = core.get('position_advice', {}) if core else {}
+        if pos_advice:
+            lines.extend([
+                "### 💼 持仓建议",
+                "",
+                f"- 🆕 **空仓者**: {pos_advice.get('no_position', result.operation_advice)}",
+                f"- 💼 **持仓者**: {pos_advice.get('has_position', '继续持有')}",
                 "",
             ])
         
@@ -979,32 +1031,6 @@ class NotificationService:
         
         if info_added:
             lines.append("")
-        
-        # 狙击点位
-        sniper = battle.get('sniper_points', {}) if battle else {}
-        if sniper:
-            lines.extend([
-                "### 🎯 操作点位",
-                "",
-                "| 买点 | 止损 | 目标 |",
-                "|------|------|------|",
-            ])
-            ideal_buy = sniper.get('ideal_buy', '-')
-            stop_loss = sniper.get('stop_loss', '-')
-            take_profit = sniper.get('take_profit', '-')
-            lines.append(f"| {ideal_buy} | {stop_loss} | {take_profit} |")
-            lines.append("")
-        
-        # 持仓建议
-        pos_advice = core.get('position_advice', {}) if core else {}
-        if pos_advice:
-            lines.extend([
-                "### 💼 持仓建议",
-                "",
-                f"- 🆕 **空仓者**: {pos_advice.get('no_position', result.operation_advice)}",
-                f"- 💼 **持仓者**: {pos_advice.get('has_position', '继续持有')}",
-                "",
-            ])
         
         lines.extend([
             "---",
